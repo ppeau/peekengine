@@ -27,10 +27,3 @@ with a newer checkout's tracked files and record the commit here.
   - Offline on two labelled sessions (318 s of real hands): no real hand dropped; resting right hand's failed checks
     22% -> 8%; a static object 91% and a window-light patch 58% removed. Measured on the Frame: same check time
     (36 ms a check) as before.
-
-## Upper right camera
-
-- `src/daemon/media_topology.cpp`: the Frame's two upper cameras are interleaved by its FPGA onto one CSI receiver
-  (video6 = upper_left, video7 = upper_right); the media graph walk found upper_left for both, so upper_right's
-  frames were dropped as a copy and the right hand was seen by two cameras instead of three. A video node that finds
-  a sensor another node already has now gets the other sensor of the same model that no node reached.

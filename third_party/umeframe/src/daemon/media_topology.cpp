@@ -71,28 +71,6 @@ bool read_media_sources(const std::string& media_dev, std::map<int, NodeSource>&
             out[node] = NodeSource{name, sensor_role(name)};
         }
     }
-    // handpeek: the Frame's upper cameras are interleaved by its FPGA (XRService logs "Upper cameras FPGA
-    // interleaving support: 1"): both reach one CSI receiver through one PHY, as two virtual channels on two video
-    // nodes (video6 = upper_left, video7 = upper_right), so the walk above finds the same sensor for both and the
-    // second one's frames were dropped as a copy. A node that finds a sensor another node already has is the other
-    // sensor of the same model that no node reached (in node order, as XRService assigns them).
-    std::map<std::string, int> owner;  // sensor -> first node
-    std::vector<int> repeats;
-    for (auto& [node, s] : out) {
-        if (owner.count(s.sensor)) repeats.push_back(node);
-        else owner[s.sensor] = node;
-    }
-    for (int node : repeats) {
-        const std::string& had = out[node].sensor;
-        const std::string model = had.substr(0, had.find(' '));
-        for (auto& [id, e] : g.entities) {
-            if (e.function != MEDIA_ENT_F_CAM_SENSOR || owner.count(e.name)) continue;
-            if (e.name.substr(0, e.name.find(' ')) != model) continue;
-            out[node] = NodeSource{e.name, sensor_role(e.name)};
-            owner[e.name] = node;
-            break;
-        }
-    }
     return true;
 }
 
