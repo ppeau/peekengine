@@ -3,7 +3,7 @@
 The engine [handpeek](https://github.com/ppeau/handpeek) and zonepeek are built on: see your real surroundings
 through holes in the PC-streamed picture on the Valve Steam Frame.
 
-- **Hand tracker** (`third_party/umeframe`, modified, see `third_party/UMEFRAME_VENDORED.md`), with its settings
+- **Hand tracker** (`third_party/umeframe`, a submodule: our fork of UmeFrame, https://github.com/ppeau/UmeFrame, branch `handpeek`; see `third_party/UMEFRAME_VENDORED.md`), with its settings
   (`assets/tracker/tracker.conf`) and models (`assets/tracker/models`). It runs on the headset only while the app
   runs: `src/tracker/tracker_link.h` starts it, sends it the head pose and stops it.
 - **Holes**: a Vulkan layer loaded only into vrcompositor (`src/holes/holes_layer.cpp`) swaps the PC-stream shader
@@ -20,7 +20,7 @@ app's name (`PEEK_APP`).
 
 ```cmake
 set(PEEK_APP myapp)
-add_subdirectory(engine)            # this repository, as a git submodule
+add_subdirectory(engine)            # this repository, as a git submodule (git submodule update --init --recursive)
 target_link_libraries(myapp-holes PRIVATE peek_engine)
 ```
 
