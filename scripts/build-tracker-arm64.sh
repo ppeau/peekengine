@@ -55,6 +55,6 @@ cmake -S "$UME" -B "$B" -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_TOOLCHAIN_FI
   -DFHT_ONNXRUNTIME_DIR="$DEPS/onnxruntime" -DFHT_NCNN_DIR="$DEPS/ncnn" > "$OUT/cmake.log" 2>&1 ||
   { tail -30 "$OUT/cmake.log" >&2; exit 1; }
 grep -E "model backends" "$OUT/cmake.log" || true
-cmake --build "$B" --target fht-trackerd fht_camtap > "$OUT/build.log" 2>&1 ||
+cmake --build "$B" --target fht-trackerd fht_camtap fht_handview > "$OUT/build.log" 2>&1 ||
   { grep -E "error|Error" "$OUT/build.log" | head -30 >&2; exit 1; }
-ls -la "$B/fht-trackerd" "$B/libfht_camtap.so"
+ls -la "$B/fht-trackerd" "$B/libfht_camtap.so" "$B/fht_handview"

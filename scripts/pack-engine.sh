@@ -21,6 +21,10 @@ mkdir -p "$STAGE/bin" "$STAGE/lib/tracker" "$TR/models/mediapipe" "$TR/models/um
 install -m 755 "$TB/build-$APP/fht-trackerd" "$STAGE/bin/$APP-tracker"
 patchelf --set-rpath '$ORIGIN/../lib/tracker' "$STAGE/bin/$APP-tracker"
 install -m 755 "$TB/build-$APP/libfht_camtap.so" "$STAGE/lib/lib${APP}_camtap.so"
+# The hand drawn over your hand (UmeFrame's fht_handview: Ultraleap's GenericHand as a glassy shell), shown by the app
+# while it needs it (the room calibration). It uses the app's lib/libopenvr_api.so.
+install -m 755 "$TB/build-$APP/fht_handview" "$STAGE/bin/$APP-handview"
+patchelf --set-rpath '$ORIGIN/../lib' "$STAGE/bin/$APP-handview"
 cp -P "$TB/deps/onnxruntime/lib/"libonnxruntime.so* "$STAGE/lib/tracker/"
 cp "$UME"/third_party/mediapipe/*.ncnn.param "$UME"/third_party/mediapipe/*.ncnn.bin "$UME"/third_party/mediapipe/*.onnx \
    "$UME/third_party/mediapipe/LICENSE" "$TR/models/mediapipe/"
@@ -31,3 +35,4 @@ install -m 644 "$ENGINE/scripts/engine-install.sh" "$STAGE/share/$APP/engine-ins
 cp "$TB/deps/onnxruntime/LICENSE" "$DOC/LICENSE.onnxruntime"
 cp "$TB/deps/onnxruntime/ThirdPartyNotices.txt" "$DOC/ThirdPartyNotices.onnxruntime.txt"
 cp "$TB/deps/ncnn/LICENSE.txt" "$DOC/LICENSE.ncnn"
+cp "$UME/third_party/ultraleap/LICENSE.md" "$DOC/LICENSE.ultraleap-hand.md"

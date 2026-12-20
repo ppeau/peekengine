@@ -19,6 +19,7 @@
 #include "backends/backend.h"
 #include "common/config.h"
 #include "common/frame_calibration.h"
+#include "common/room_calib.h"
 
 using namespace fht;
 
@@ -62,7 +63,7 @@ void upscale(const std::vector<uint8_t>& src, int sw, int sh, std::vector<uint8_
 int main(int argc, char** argv) {
     std::string rec, out, conf, calib_path = "/persist/xrservice.json", dev_cfg;
     double fps = 15;
-    int first = 0, count = 1 << 30;
+    int first = 0, count = 1 << 30, calib_sets = 0;
     std::vector<std::pair<std::string, std::string>> sets;
     for (int i = 1; i + 1 < argc; i += 2) {
         std::string a = argv[i], v = argv[i + 1];
@@ -74,6 +75,7 @@ int main(int argc, char** argv) {
         else if (a == "--fps") fps = std::stod(v);
         else if (a == "--first") first = std::stoi(v);
         else if (a == "--count") count = std::stoi(v);
+        else if (a == "--calib-visible") calib_sets = std::stoi(v);  // run the calibration's visible phase on N sets
         else if (a == "--set") {
             auto eq = v.find('=');
             if (eq != std::string::npos) sets.push_back({v.substr(0, eq), v.substr(eq + 1)});
@@ -134,7 +136,22 @@ int main(int argc, char** argv) {
     std::vector<std::vector<uint8_t>> full(roles.size());
     std::vector<uint8_t> small;
     int done = 0;
+    if (calib_sets > 0) calib::set_phase(calib::kVisible);
     for (int s = first; done < count; ++s) {
+        if (calib_sets > 0 && done == calib_sets) {  // print this user's search order, as the daemon writes it
+            const calib::Result r = calib::finish();
+            const std::vector<std::pair<int, int>> v2l = {{7, 0}, {5, 0}, {20, 0}, {18, 3}, {8, 3}, {1, 3}, {11, 1}, {7, 2}, {14, 2},
+                                                          {3, 1}, {4, 3}, {18, 0}, {21, 0}, {7, 1}, {15, 3}, {17, 2}, {20, 2}, {0, 1}};
+            const std::vector<std::pair<int, int>> v2r = {{18, 1}, {6, 2}, {8, 0}, {22, 1}, {9, 1}, {5, 0}, {19, 2}, {3, 3}, {18, 0},
+                                                          {15, 3}, {10, 1}, {6, 0}, {5, 2}, {22, 3}, {8, 3}, {2, 0}, {15, 0}, {10, 0}, {0, 0}};
+            for (const auto& [cam, smp] : r.zones) {
+                const auto wh = r.sizes.at(cam);
+                std::printf("mediapipe_zone_order_%s=%s\n", cam.c_str(),
+                            calib::zone_order(smp, wh.first, wh.second, cam == "slam_left" ? v2l : v2r).c_str());
+                std::fprintf(stderr, "replay: %s: %d hand positions\n", cam.c_str(), static_cast<int>(smp.size()));
+            }
+            std::fflush(stdout);
+        }
         BackendInput in;
         bool any = false;
         for (size_t k = 0; k < roles.size(); ++k) {
