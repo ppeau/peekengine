@@ -2,7 +2,7 @@
 #   set(PEEK_APP handpeek)            # every name the user sees on the headset is the app's own
 #   add_subdirectory(engine)
 #   target_link_libraries(<app>-holes PRIVATE peek_engine)
-# Builds and installs: lib/lib<app>_holes_layer.so (the Vulkan layer that cuts the holes in vrcompositor),
+# Builds and installs: lib/libpeek_holes_layer.so (one for all the apps) (the Vulkan layer that cuts the holes in vrcompositor),
 # bin/<app>-capture (records what the headset shows), share/<app>/{gen_holes_spv.py, fonts/}, lib/libopenvr_api.so.
 # The hand tracker is built and packed by scripts/pack-engine.sh.
 cmake_minimum_required(VERSION 3.20)
@@ -60,22 +60,34 @@ endif()
 target_include_directories(openvr_api INTERFACE "${OPENVR_DIR}/headers")
 
 # ---------------------------------------------------------------------------
-# peek_engine: hands (the tracker's packet format, third_party/umeframe, MIT), the tracker link, the shader variants,
+# peek_engine: hands (the tracker's packet format, third_party/umeframe, MIT), the shader variants,
 # the panel drawing, the Vulkan textures for overlays, logging.
 # ---------------------------------------------------------------------------
 set(UME "${PEEK_ENGINE}/third_party/umeframe")
 add_library(peek_engine STATIC
   ${UME}/src/common/json.cpp ${UME}/src/output/packet.cpp
-  src/core/log.cpp src/holes/shaders.cpp src/tracker/tracker_link.cpp src/ui/ui_paint.cpp)
+  src/core/log.cpp src/holes/shaders.cpp src/ui/ui_paint.cpp)
 target_include_directories(peek_engine PUBLIC src third_party/vulkan/include third_party/stb ${UME}/include ${UME}/src)
 target_compile_definitions(peek_engine PUBLIC PEEK_APP="${PEEK_APP}")
 target_link_libraries(peek_engine PUBLIC openvr_api pthread ${CMAKE_DL_LIBS})
 set_target_properties(peek_engine PROPERTIES POSITION_INDEPENDENT_CODE ON)
 
+# peek_room: finds a room again with the cameras (src/room). Needs OpenCV: scripts/build-opencv.sh arm64
+set(PEEK_OPENCV "${PEEK_ENGINE}/build/tracker-arm64/deps/opencv")
+if(EXISTS "${PEEK_OPENCV}/VERSION")
+  file(GLOB PEEK_OPENCV_3RD "${PEEK_OPENCV}/lib/opencv4/3rdparty/*.a")
+  add_library(peek_room STATIC src/room/room_finder.cpp)
+  target_include_directories(peek_room PUBLIC src)
+  target_include_directories(peek_room SYSTEM PRIVATE "${PEEK_OPENCV}/include/opencv4")
+  foreach(m calib3d features2d flann imgproc core)
+    target_link_libraries(peek_room PRIVATE "${PEEK_OPENCV}/lib/libopencv_${m}.a")
+  endforeach()
+  target_link_libraries(peek_room PRIVATE ${PEEK_OPENCV_3RD} pthread ${CMAKE_DL_LIBS})
+endif()
+
 add_library(peek_holes_layer SHARED src/holes/holes_layer.cpp)
-set_target_properties(peek_holes_layer PROPERTIES OUTPUT_NAME ${PEEK_APP}_holes_layer)
+set_target_properties(peek_holes_layer PROPERTIES OUTPUT_NAME peek_holes_layer)  # shared by the apps
 target_include_directories(peek_holes_layer PRIVATE src third_party/vulkan/include)
-target_compile_definitions(peek_holes_layer PRIVATE PEEK_APP="${PEEK_APP}")
 target_compile_options(peek_holes_layer PRIVATE -fvisibility=hidden)
 target_link_libraries(peek_holes_layer PRIVATE pthread)
 target_link_options(peek_holes_layer PRIVATE -static-libstdc++ -static-libgcc)
@@ -87,6 +99,13 @@ target_include_directories(peek_capture PRIVATE src)
 target_compile_definitions(peek_capture PRIVATE PEEK_APP="${PEEK_APP}")
 target_link_options(peek_capture PRIVATE -static-libstdc++ -static-libgcc)
 install(TARGETS peek_capture RUNTIME DESTINATION bin)
+
+# peek-tracker: the hand tracker shared by the apps (runs peek-trackerd, writes the hands to /run/user/<uid>/peek-hands)
+add_executable(peek_tracker tools/tracker/peek_tracker.cpp)
+set_target_properties(peek_tracker PROPERTIES OUTPUT_NAME peek-tracker INSTALL_RPATH "$ORIGIN/../lib")  # libopenvr_api.so
+target_link_libraries(peek_tracker PRIVATE peek_engine)
+target_link_options(peek_tracker PRIVATE -static-libstdc++ -static-libgcc)
+install(TARGETS peek_tracker RUNTIME DESTINATION bin)
 
 install(PROGRAMS tools/holes/gen_holes_spv.py DESTINATION share/${PEEK_APP})
 install(FILES assets/fonts/Inter-Regular.ttf assets/fonts/Inter-SemiBold.ttf assets/fonts/Inter-OFL.txt

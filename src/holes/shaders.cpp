@@ -11,6 +11,8 @@
 #include "core/log.h"
 #include "peek_app.h"
 
+#include "holes/holes_shm.h"
+
 namespace peek {
 namespace {
 
@@ -34,7 +36,7 @@ std::vector<char> read_file(const std::string& path) {
 }  // namespace
 
 // Make the app's variant of each of Valve's shaders it replaces, if not there yet:
-// ~/.local/share/<app>/holes/v2/h_<hash>.spv (stream picture) or f_<hash>.spv (foveal inset). The compositor uses
+// ~/.local/share/peekengine/holes/v3/h_<hash>.spv (stream picture) or f_<hash>.spv (foveal inset). The compositor uses
 // the _ck ones when the colour camera accessory is not plugged in.
 // made: a variant was made now (the compositor needs a restart to use it). Returns false if any is missing.
 bool ensure_shaders(bool& made) {
@@ -43,9 +45,9 @@ bool ensure_shaders(bool& made) {
     const char* const vk = "/opt/steamvr/resources/shaders/vulkan/";
     const char* stocks[] = {"distort_ps_achromatic_se2.spv", "distort_ps_achromatic_se2_ck.spv", "fsharp_vr_se2_ps.spv",
                             "fsharp_vr_se2_ck_ps.spv"};
-    const std::string dir = home() + "/.local/share/" PEEK_APP "/holes/v2";
-    mkdir((home() + "/.local/share/" PEEK_APP).c_str(), 0755);
-    mkdir((home() + "/.local/share/" PEEK_APP "/holes").c_str(), 0755);
+    const std::string dir = home() + kSharedDir + kVariantSub;  // shared by the apps, read by the shared layer
+    mkdir((home() + kSharedDir).c_str(), 0755);
+    mkdir((home() + kSharedDir + "/holes").c_str(), 0755);
     mkdir(dir.c_str(), 0755);
     const std::string gen = exe_dir() + "/../share/" PEEK_APP "/gen_holes_spv.py";
     for (const char* stock_name : stocks) {

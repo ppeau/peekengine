@@ -6,7 +6,7 @@ parts keep their licences (third_party/umeframe/third_party/*). The engine uses 
 
 `third_party/umeframe` is a git submodule: the `handpeek` branch of our fork, https://github.com/ppeau/UmeFrame.
 That branch is UmeFrame at commit 622600e0eaac58442793bc451a52db519e30b9c7 plus one commit per change, so each can go back
-to UmeFrame as a pull request (2, 3 and 6 are off by default; 4 and 5 are on, with settings to turn them off):
+to UmeFrame as a pull request (2, 3, 6 and 7 are off by default; 4 and 5 are on, with settings to turn them off):
 
 1. Name the tracker after the app that ships it (`PEEK_APP`: logs as `<app>-tracker`; messages describe the
    models instead of naming them). No behaviour change.
@@ -24,10 +24,15 @@ to UmeFrame as a pull request (2, 3 and 6 are off by default; 4 and 5 are on, wi
    are out of view, "visible": the user shows them, "done"); the tracker measures the detector's and the check's
    scores and the hand's size, and writes the settings for this room to `user_config`, read after the main settings
    and kept across updates. Off unless `room_calibration_file` is set.
+   While "hidden" runs, `<file>.live` says how many searches ran and what looked like a hand (only finds the landmark
+   check accepts), and the search runs at full rate; the app can pause it.
 6. Hand search options, off by default (`umetrack_lost_search_s`, `umetrack_duplicate_max_m`,
    `umetrack_side_swap_m`, `mediapipe_zone_order_<camera>`), plus counters in the log of why a find was skipped.
    Tried on a Frame recording (17 hands coming back, `tools/ume-replay --calib-visible`): none found hands sooner
    than the defaults, so they stay off.
+7. `peek_share_frames` (default 0 = upstream; only built inside peekengine): the lower cameras' pictures with their
+   poses, 5 sets a second, written for the apps while one asks for them (`src/tracker/frames_shm.h`). Hands are
+   tracked only while an app wants hands. No picture is saved.
 
 Sent to UmeFrame: #22 (4), #23 (3), #24 (2), https://github.com/Minty245/UmeFrame/pulls.
 

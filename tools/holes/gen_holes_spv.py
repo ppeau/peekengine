@@ -5,13 +5,20 @@ and its _ck variant used without the colour camera accessory) or the foveal inse
 The stock shader writes the streamed picture with alpha = 1. With the SteamVR setting
 camera/forceSceneAlphaBlending on, the compositor draws Valve's own camera passthrough
 underneath wherever that alpha is below 1. This variant lowers the alpha inside two
-ellipses per eye (the hands), read from push constants that the engine's Vulkan layer
-pushes each time the pipeline is bound:
+ellipses per eye (the hands, from handpeek) and inside up to 4 zones (rectangles and circles drawn in the room, from
+zonepeek), read from push constants that the engine's Vulkan layer pushes each time the pipeline is bound (one eye
+per draw):
 
     layout(push_constant) uniform Holes {
         vec4 hand[4];   // [eye*2 + k] = (centre u, centre v, 1/radius u, 1/radius v), uv 0..1 of the eye picture
-        vec4 params;    // x = where the soft edge starts (0..1 of the radius), y = opacity of the hole
-    };
+        vec4 params;    // x = where the hands' soft edge starts (0..1 of the radius), y = hands' opacity,
+                        // z = zones' soft edge (metres, > 0), w = zones' opacity
+        vec4 zone[8];   // [2i], [2i+1] = h00 h01 h02 h10, h11 h12 h20 h21: the homography from this eye's uv to
+                        // zone i's plane, in metres from its centre (x, y) = (X/W, Y/W); W > 0 in front of the eye
+        vec4 zsize[2];  // zone i: [i/2].xy or .zw = half width, half height (metres); a circle: radius, -1;
+                        // an unused zone: 0, 0 (never open)
+        vec4 zh22;      // zone i: h22
+    };                  // 256 bytes: the most the Frame's GPU takes
 
 usage: gen_holes_spv.py <orig.spvasm> <out.spvasm>
 Assemble with: spirv-as --target-env vulkan1.1 out.spvasm -o out.spv && spirv-val --target-env vulkan1.1 out.spv
@@ -72,6 +79,11 @@ def main():
         "OpDecorate %hp_arr ArrayStride 16",
         "OpMemberDecorate %hp_pcs 0 Offset 0",
         "OpMemberDecorate %hp_pcs 1 Offset 64",
+        "OpDecorate %hp_zarr ArrayStride 16",
+        "OpDecorate %hp_sarr ArrayStride 16",
+        "OpMemberDecorate %hp_pcs 2 Offset 80",
+        "OpMemberDecorate %hp_pcs 3 Offset 208",
+        "OpMemberDecorate %hp_pcs 4 Offset 240",
         "OpDecorate %hp_pcs Block",
     ]
     types = [
@@ -84,8 +96,18 @@ def main():
         "%hp_u4 = OpConstant %uint 4",
         "%hp_i0 = OpConstant %int 0",
         "%hp_i1 = OpConstant %int 1",
+        "%hp_i2 = OpConstant %int 2",
+        "%hp_i3 = OpConstant %int 3",
+        "%hp_i4 = OpConstant %int 4",
+        "%hp_u8 = OpConstant %uint 8",
+        "%hp_f0 = OpConstant %float 0",
+        "%hp_fbig = OpConstant %float 1000",
+        "%hp_feps = OpConstant %float 9.99999997e-07",
         "%hp_arr = OpTypeArray %v4float %hp_u4",
-        "%hp_pcs = OpTypeStruct %hp_arr %v4float",
+        "%hp_zarr = OpTypeArray %v4float %hp_u8",
+        "%hp_sarr = OpTypeArray %v4float %hp_u2",
+        "%hp_pcs = OpTypeStruct %hp_arr %v4float %hp_zarr %hp_sarr %v4float",
+    ] + ["%hp_c{n} = OpConstant %uint {n}".format(n=n) for n in (3, 5, 6, 7)] + [
         "%hp_ppcs = OpTypePointer PushConstant %hp_pcs",
         "%hp_pv4 = OpTypePointer PushConstant %v4float",
         "%hp_pc = OpVariable %hp_ppcs PushConstant",
@@ -134,8 +156,9 @@ def main():
         ]
     code += [
         "%hp_amin = OpExtInst %float %1 FMin %hp_aa %hp_ab",
-        "%hp_a = OpExtInst %float %1 FMix %hp_f1 %hp_amin %hp_op",
+        "%hp_ah = OpExtInst %float %1 FMix %hp_f1 %hp_amin %hp_op",
     ]
+    code += zone_code()
     # Stream picture: Valve's (rgb, alpha) times the hole alpha. Alpha is 1 with the colour camera; the _ck variant
     # (no accessory) computes its own, which is kept outside the holes.
     code += [
@@ -149,6 +172,79 @@ def main():
         "OpStore {o} %hp_out".format(o=lay["out"]),
     ]
     finish(asm, deco, types, code, lay, out)
+
+
+def zone_code():
+    """The 4 zones: this eye's uv taken to each zone's plane by its homography, the signed distance to the zone's
+    edge there (negative inside), and a soft edge of params.z metres outside it. A point behind the eye never opens."""
+    u = {0: "%hp_u0", 1: "%hp_u1", 2: "%hp_u2", 3: "%hp_c3", 4: "%hp_u4", 5: "%hp_c5", 6: "%hp_c6", 7: "%hp_c7"}
+    c = [
+        "%hp_zf = OpCompositeExtract %float %hp_par 2",
+        "%hp_znf = OpFNegate %float %hp_zf",
+        "%hp_zop = OpCompositeExtract %float %hp_par 3",
+        "%hp_uu = OpCompositeExtract %float %hp_uv 0",
+        "%hp_vv = OpCompositeExtract %float %hp_uv 1",
+        "%hp_pz22 = OpAccessChain %hp_pv4 %hp_pc %hp_i4",
+        "%hp_z22 = OpLoad %v4float %hp_pz22",
+    ]
+    prev = "%hp_f1"
+    for i in range(4):
+        z = lambda n: "%hp_z{}_{}".format(i, n)
+        c += [
+            "{} = OpAccessChain %hp_pv4 %hp_pc %hp_i2 {}".format(z("pa"), u[2 * i]),
+            "{} = OpLoad %v4float {}".format(z("a"), z("pa")),
+            "{} = OpAccessChain %hp_pv4 %hp_pc %hp_i2 {}".format(z("pb"), u[2 * i + 1]),
+            "{} = OpLoad %v4float {}".format(z("b"), z("pb")),
+            "{} = OpAccessChain %hp_pv4 %hp_pc %hp_i3 {}".format(z("ps"), u[i // 2]),
+            "{} = OpLoad %v4float {}".format(z("s"), z("ps")),
+        ]
+        h = {8: z("h8")}
+        c.append("{} = OpCompositeExtract %float %hp_z22 {}".format(h[8], i))
+        for k, (src, comp) in enumerate([("a", 0), ("a", 1), ("a", 2), ("a", 3), ("b", 0), ("b", 1), ("b", 2), ("b", 3)]):
+            h[k] = z("h{}".format(k))
+            c.append("{} = OpCompositeExtract %float {} {}".format(h[k], z(src), comp))
+        # X = h00 u + h01 v + h02, Y = h10 u + h11 v + h12, W = h20 u + h21 v + 1
+        for name, (a, b, k) in (("X", (0, 1, 2)), ("Y", (3, 4, 5)), ("W", (6, 7, 8))):
+            c += [
+                "{} = OpFMul %float {} %hp_uu".format(z(name + "1"), h[a]),
+                "{} = OpFMul %float {} %hp_vv".format(z(name + "2"), h[b]),
+                "{} = OpFAdd %float {} {}".format(z(name + "3"), z(name + "1"), z(name + "2")),
+                "{} = OpFAdd %float {} {}".format(z(name), z(name + "3"), h[k]),
+            ]
+        c += [
+            # divided by at least 1e-6: no NaN on the horizon line (W = 0); behind the eye is closed below
+            "{} = OpExtInst %float %1 FMax {} %hp_feps".format(z("Wd"), z("W")),
+            "{} = OpFDiv %float {} {}".format(z("x"), z("X"), z("Wd")),
+            "{} = OpFDiv %float {} {}".format(z("y"), z("Y"), z("Wd")),
+            "{} = OpCompositeExtract %float {} {}".format(z("hw"), z("s"), 2 * (i % 2)),
+            "{} = OpCompositeExtract %float {} {}".format(z("hh"), z("s"), 2 * (i % 2) + 1),
+            "{} = OpExtInst %float %1 FAbs {}".format(z("ax"), z("x")),
+            "{} = OpExtInst %float %1 FAbs {}".format(z("ay"), z("y")),
+            "{} = OpExtInst %float %1 FAbs {}".format(z("ahh"), z("hh")),
+            "{} = OpFSub %float {} {}".format(z("dx"), z("ax"), z("hw")),
+            "{} = OpFSub %float {} {}".format(z("dy"), z("ay"), z("ahh")),
+            "{} = OpExtInst %float %1 FMax {} {}".format(z("dr"), z("dx"), z("dy")),
+            "{} = OpCompositeConstruct %v2float {} {}".format(z("xy"), z("x"), z("y")),
+            "{} = OpExtInst %float %1 Length {}".format(z("l"), z("xy")),
+            "{} = OpFSub %float {} {}".format(z("dc"), z("l"), z("hw")),
+            # circle: half height < 0
+            "{} = OpExtInst %float %1 Step %hp_f0 {}".format(z("rs"), z("hh")),
+            "{} = OpFSub %float %hp_f1 {}".format(z("ci"), z("rs")),
+            "{} = OpExtInst %float %1 FMix {} {} {}".format(z("d0"), z("dr"), z("dc"), z("ci")),
+            # behind the eye (W <= 0): far outside
+            "{} = OpExtInst %float %1 Step %hp_f0 {}".format(z("fw"), z("W")),
+            "{} = OpFSub %float %hp_f1 {}".format(z("bk"), z("fw")),
+            "{} = OpFMul %float {} %hp_fbig".format(z("bd"), z("bk")),
+            "{} = OpFAdd %float {} {}".format(z("d"), z("d0"), z("bd")),
+            "{} = OpExtInst %float %1 SmoothStep %hp_znf %hp_f0 {}".format(z("al"), z("d")),
+            "{} = OpExtInst %float %1 FMin {} {}".format(z("m"), prev, z("al")),
+        ]
+        prev = z("m")
+    c += [
+        "%hp_az = OpExtInst %float %1 FMix %hp_f1 {} %hp_zop".format(prev),
+        "%hp_a = OpExtInst %float %1 FMin %hp_ah %hp_az",
+    ]
+    return c
 
 
 def finish(asm, deco, types, code, lay, out):

@@ -31,7 +31,6 @@
 #include <vector>
 
 #include "holes/holes_shm.h"
-#include "peek_app.h"
 
 #define EXPORT extern "C" __attribute__((visibility("default")))
 
@@ -39,7 +38,11 @@ namespace {
 
 // the app's variants of Valve's shaders, made by the app, named after the fnv64 of Valve's shader:
 // h_<hash>.spv for the PC stream picture, f_<hash>.spv for the eye-tracked foveal inset drawn over it.
-const char* const kVariantDir = "/.local/share/" PEEK_APP "/holes/v2/";
+// One layer for all the apps built on the engine (handpeek, zonepeek): its names are not an app's own.
+const std::string& variant_dir() {
+    static const std::string d = std::string(getenv("HOME") ? getenv("HOME") : "") + peek::kSharedDir + peek::kVariantSub + "/";
+    return d;
+}
 
 FILE* g_log = nullptr;
 std::mutex g_log_m;
@@ -47,7 +50,7 @@ void LOG(const char* fmt, ...) {
     std::lock_guard<std::mutex> l(g_log_m);
     if (!g_log) {
         char p[256];
-        snprintf(p, sizeof p, "/run/user/%u/" PEEK_APP "-holes-layer.log", getuid());
+        snprintf(p, sizeof p, "/run/user/%u/peek-holes-layer.log", getuid());
         g_log = fopen(p, "w");
         if (!g_log) return;
         setvbuf(g_log, nullptr, _IOLBF, 0);
@@ -89,65 +92,105 @@ std::string home() {
 }
 
 // ---- shared file from the app
-const peek::HolesShm* g_shm = nullptr;
 std::mutex g_shm_m;
-int64_t g_shm_retry = 0;
 int64_t mono_ns() {
     timespec ts;
     clock_gettime(CLOCK_MONOTONIC, &ts);
     return ts.tv_sec * 1000000000LL + ts.tv_nsec;
 }
-void current_holes(peek::HolesPush& out) {
-    peek::holes_off(out);
-    const int64_t now = mono_ns();
-    std::lock_guard<std::mutex> l(g_shm_m);
-    if (!g_shm && now > g_shm_retry) {
-        g_shm_retry = now + 1000000000LL;
-        int fd = open(peek::holes_shm_path().c_str(), O_RDONLY | O_CLOEXEC);
-        if (fd >= 0) {
-            void* p = mmap(nullptr, sizeof(peek::HolesShm), PROT_READ, MAP_SHARED, fd, 0);
-            close(fd);
-            if (p != MAP_FAILED) g_shm = static_cast<const peek::HolesShm*>(p);
+// One app's file (opened lazily, retried once a second), read with its seqlock: the writer makes seq odd while it
+// writes. A writer that stopped (nothing new for 250 ms) leaves no hole behind.
+template <class Shm, class Payload>
+struct ShmReader {
+    const char* what;
+    std::string (*path)();
+    uint32_t magic;
+    Payload Shm::*field;
+    const Shm* shm = nullptr;
+    int64_t retry = 0;
+    bool read(int64_t now, Payload& out) {
+        if (!shm && now > retry) {
+            retry = now + 1000000000LL;
+            int fd = open(path().c_str(), O_RDONLY | O_CLOEXEC);
+            if (fd >= 0) {
+                void* p = mmap(nullptr, sizeof(Shm), PROT_READ, MAP_SHARED, fd, 0);
+                close(fd);
+                if (p != MAP_FAILED) shm = static_cast<const Shm*>(p), LOG("reading %s", what);
+            }
         }
+        if (!shm || shm->magic != magic) return false;
+        for (int tries = 0; tries < 4; ++tries) {
+            uint32_t s0 = __atomic_load_n(&shm->seq, __ATOMIC_ACQUIRE);
+            if (s0 & 1) continue;
+            Payload tmp;
+            memcpy(&tmp, (const void*)&(shm->*field), sizeof tmp);
+            int64_t t = shm->written_ns;
+            __atomic_thread_fence(__ATOMIC_ACQUIRE);
+            if (__atomic_load_n(&shm->seq, __ATOMIC_RELAXED) != s0) continue;
+            if (now - t >= 250000000LL) return false;
+            out = tmp;
+            return true;
+        }
+        return false;
     }
-    if (!g_shm || g_shm->magic != peek::kHolesMagic) return;
-    // Seqlock: the writer makes seq odd while it writes.
-    for (int tries = 0; tries < 4; ++tries) {
-        uint32_t s0 = __atomic_load_n(&g_shm->seq, __ATOMIC_ACQUIRE);
-        if (s0 & 1) continue;
-        peek::HolesPush tmp;
-        memcpy(&tmp, (const void*)&g_shm->push, sizeof tmp);
-        int64_t t = g_shm->written_ns;
-        __atomic_thread_fence(__ATOMIC_ACQUIRE);
-        if (__atomic_load_n(&g_shm->seq, __ATOMIC_RELAXED) != s0) continue;
-        if (now - t < 250000000LL) out = tmp;  // a writer that stopped leaves no hole behind
-        return;
+};
+ShmReader<peek::HolesShm, peek::HolesPush> g_hands{"the hands (handpeek)", peek::holes_shm_path, peek::kHolesMagic,
+                                                   &peek::HolesShm::push};
+ShmReader<peek::ZonesShm, peek::ZonesPush> g_zones{"the zones (zonepeek)", peek::zones_shm_path, peek::kZonesMagic,
+                                                   &peek::ZonesShm::zones};
+
+// What to push for one eye's draw (the compositor draws one eye per draw, gl_Layer 0): this eye's 2 hands in the first
+// two slots, this eye's zones.
+void current_holes(bool right_eye, peek::LayerPush& out) {
+    peek::HolesPush h;
+    peek::holes_off(h);
+    peek::ZonesPush z;
+    peek::zones_off(z);
+    {
+        const int64_t now = mono_ns();
+        std::lock_guard<std::mutex> l(g_shm_m);
+        g_hands.read(now, h);
+        if (!g_zones.read(now, z)) peek::zones_off(z);
     }
+    const int e = right_eye ? 1 : 0;
+    memcpy(out.hand, h.hand, sizeof out.hand);
+    if (right_eye) memcpy(out.hand[0], h.hand[2], sizeof(float) * 8);
+    out.params[0] = h.params[0], out.params[1] = h.params[1];
+    out.params[2] = z.feather_m > 0.001f ? z.feather_m : 0.001f;  // > 0: the shader's SmoothStep needs it
+    out.params[3] = z.opacity;
+    memcpy(out.zone, z.zone[e], sizeof out.zone);
+    memcpy(out.size, z.size[e], sizeof out.size);
+    memcpy(out.h22, z.h22[e], sizeof out.h22);
 }
 
 // Tell the app the PC stream is being drawn right now. Opened lazily (retried once a second); any failure
 // just means no beat, never an error for the compositor.
-peek::HolesBeat* g_beat = nullptr;
+// Written under the shared name and under handpeek 1.3's own (which reads "handpeek-holes-beat").
+peek::HolesBeat* g_beat[2] = {nullptr, nullptr};
 int64_t g_beat_retry = 0, g_beat_last = 0;
 std::mutex g_beat_m;
 void beat(int64_t now) {
     std::lock_guard<std::mutex> l(g_beat_m);
     if (now - g_beat_last < 100000000LL) return;
-    if (!g_beat) {
-        if (now < g_beat_retry) return;
+    if ((!g_beat[0] || !g_beat[1]) && now >= g_beat_retry) {
         g_beat_retry = now + 1000000000LL;
-        int fd = open(peek::holes_beat_path().c_str(), O_RDWR | O_CREAT | O_CLOEXEC, 0644);
-        if (fd < 0) return;
-        void* p = MAP_FAILED;
-        if (ftruncate(fd, sizeof(peek::HolesBeat)) == 0)
-            p = mmap(nullptr, sizeof(peek::HolesBeat), PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
-        close(fd);
-        if (p == MAP_FAILED) return;
-        g_beat = static_cast<peek::HolesBeat*>(p);
-        g_beat->magic = peek::kBeatMagic;
+        const std::string paths[2] = {peek::holes_beat_path(), peek::run_path("handpeek-holes-beat")};
+        for (int i = 0; i < 2; i++) {
+            if (g_beat[i]) continue;
+            int fd = open(paths[i].c_str(), O_RDWR | O_CREAT | O_CLOEXEC, 0644);
+            if (fd < 0) continue;
+            void* p = MAP_FAILED;
+            if (ftruncate(fd, sizeof(peek::HolesBeat)) == 0)
+                p = mmap(nullptr, sizeof(peek::HolesBeat), PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+            close(fd);
+            if (p == MAP_FAILED) continue;
+            g_beat[i] = static_cast<peek::HolesBeat*>(p);
+            g_beat[i]->magic = peek::kBeatMagic;
+        }
     }
     g_beat_last = now;
-    __atomic_store_n(&g_beat->stream_ns, now, __ATOMIC_RELEASE);
+    for (auto* b : g_beat)
+        if (b) __atomic_store_n(&b->stream_ns, now, __ATOMIC_RELEASE);
 }
 
 // ---- dispatch
@@ -241,6 +284,7 @@ struct DeviceData {
     std::unordered_map<VkPipeline, VkPipelineLayout> holes_pipes;
     uint64_t pushes = 0;
     int64_t last_report = 0;
+    bool holes_ok = false;  // the GPU takes the holes' push constants
 };
 std::mutex g_map_m;
 std::unordered_map<void*, InstanceData*> g_inst;
@@ -278,7 +322,7 @@ const Variant& variant_of(uint64_t h) {
     for (const char* prefix : {"h_", "f_"}) {
         char name[64];
         snprintf(name, sizeof name, "%s%016llx.spv", prefix, static_cast<unsigned long long>(h));
-        auto p = read_file(home() + kVariantDir + name);
+        auto p = read_file(variant_dir() + name);
         if (!valid_spirv(p)) continue;
         v.found = true, v.fovea = prefix[0] == 'f', v.code = std::move(p);
         LOG("variant %s ready (%zu bytes)", name, v.code.size());
@@ -321,13 +365,13 @@ VKAPI_ATTR void VKAPI_CALL DestroyShaderModule(VkDevice device, VkShaderModule m
     d->DestroyShaderModule(device, m, a);
 }
 
-// Every layout that has no push constants of its own gets the holes range (fragment stage, 80 bytes). Unused by all
+// Every layout that has no push constants of its own gets the holes range (fragment stage, 256 bytes). Unused by all
 // other pipelines; it has to be there before we know which layout the stream pipeline will use.
 VKAPI_ATTR VkResult VKAPI_CALL CreatePipelineLayout(VkDevice device, const VkPipelineLayoutCreateInfo* ci,
                                                     const VkAllocationCallbacks* a, VkPipelineLayout* out) {
     DeviceData* d = dev(key(device));
-    if (ci->pushConstantRangeCount != 0) return d->CreatePipelineLayout(device, ci, a, out);
-    VkPushConstantRange range{VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(peek::HolesPush)};
+    if (ci->pushConstantRangeCount != 0 || !d->holes_ok) return d->CreatePipelineLayout(device, ci, a, out);
+    VkPushConstantRange range{VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(peek::LayerPush)};
     VkPipelineLayoutCreateInfo c = *ci;
     c.pushConstantRangeCount = 1;
     c.pPushConstantRanges = &range;
@@ -438,10 +482,8 @@ VKAPI_ATTR void VKAPI_CALL CmdBindPipeline(VkCommandBuffer cb, VkPipelineBindPoi
             d->pushes = 0, d->last_report = now;
         }
     }
-    peek::HolesPush h;
-    current_holes(h);
-    // One eye per draw (gl_Layer is always 0): put this eye's holes in the first two slots.
-    if (right_eye) memcpy(h.hand[0], h.hand[2], sizeof(float) * 8);
+    peek::LayerPush h;
+    current_holes(right_eye, h);
     d->CmdPushConstants(cb, layout, VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof h, &h);
 }
 
@@ -492,6 +534,14 @@ VKAPI_ATTR VkResult VKAPI_CALL CreateDevice(VkPhysicalDevice phys, const VkDevic
     auto* d = new DeviceData();
     d->device = *out;
     d->gdpa = gdpa;
+    if (auto props = reinterpret_cast<PFN_vkGetPhysicalDeviceProperties>(
+            gipa(id ? id->instance : VK_NULL_HANDLE, "vkGetPhysicalDeviceProperties"))) {
+        VkPhysicalDeviceProperties p{};
+        props(phys, &p);
+        d->holes_ok = p.limits.maxPushConstantsSize >= sizeof(peek::LayerPush);
+        LOG("GPU %s takes %u bytes of push constants: holes %s", p.deviceName, p.limits.maxPushConstantsSize,
+            d->holes_ok ? "on" : "off (needs 256)");
+    }
 #define GET(n) d->n = reinterpret_cast<PFN_vk##n>(gdpa(*out, "vk" #n))
     GET(DestroyDevice);
     GET(CreateShaderModule);
@@ -830,7 +880,14 @@ EXPORT VKAPI_ATTR VkResult VKAPI_CALL peek_holes_NegotiateLoaderLayerInterfaceVe
     }
     if (strcmp(comm, "vrcompositor") != 0) return VK_ERROR_INITIALIZATION_FAILED;
     struct stat st;
-    if (stat((home() + "/.config/" PEEK_APP "/holes-off").c_str(), &st) == 0) return VK_ERROR_INITIALIZATION_FAILED;
+    for (const char* off : {"/.config/peekengine/holes-off", "/.config/handpeek/holes-off", "/.config/zonepeek/holes-off"})
+        if (stat((home() + off).c_str(), &st) == 0) return VK_ERROR_INITIALIZATION_FAILED;
+    // Handpeek 1.3's own layer is there too (reinstalled after this one): it keeps cutting the hands alone, as
+    // two layers would both swap Valve's shaders.
+    if (stat((home() + "/.local/share/vulkan/implicit_layer.d/handpeek_holes.json").c_str(), &st) == 0) {
+        LOG("handpeek 1.3's own layer is installed: not loading (only the hands are cut, by that one)");
+        return VK_ERROR_INITIALIZATION_FAILED;
+    }
     if (v->loaderLayerInterfaceVersion > 2) v->loaderLayerInterfaceVersion = 2;
     v->pfnGetInstanceProcAddr = peek_holes_GetInstanceProcAddr;
     v->pfnGetDeviceProcAddr = peek_holes_GetDeviceProcAddr;

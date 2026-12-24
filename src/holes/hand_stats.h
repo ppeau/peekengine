@@ -1,6 +1,6 @@
 // Measurements of one "run" of a tracked hand (from the tracker finding it to losing it), logged to tell false
 // finds (a tissue, a mug...) from real hands with rules that hold for everyone. Also gives the filter its online
-// values (presence(), jitter()); the decision itself is in holes_main.cpp.
+// values (presence(), jitter()); the decision itself is in calib/hand_judge.h.
 //
 // Facts about the tracker (UmeFrame, UmeTrack backend) these rely on:
 // - `confidence` is the last result of its "is this still a hand?" check, run every 4 frames (8 when it is sure),

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Cross-compiles the hand tracker (third_party/umeframe: fht-trackerd and the camtap library) for the Steam Frame,
 # with ONNX Runtime 1.23.1 (Microsoft's aarch64 build) and ncnn 20261020 (built from source).
-#   build-tracker-arm64.sh APP     the tracker logs as APP-tracker
+#   build-tracker-arm64.sh APP     the tracker logs as APP-tracker (peek: the one all the apps share)
 # Output: build/tracker-arm64/build-APP/{fht-trackerd,libfht_camtap.so}; deps/ (ONNX Runtime, ncnn) is shared.
 set -euo pipefail
 
