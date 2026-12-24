@@ -4,7 +4,9 @@
 // never turned off when something else than these apps had it on.
 //   ~/.config/peekengine/blending/ours        one of the apps turned it on
 //   ~/.config/peekengine/blending/<app>       <app> needs it now (counts only while <app>-holes runs)
-// Both take effect without restarting SteamVR. The files outlive a crash: the next app to stop cleans up.
+// Both take effect without restarting SteamVR. The files outlive a crash: the next app to stop cleans up. "ours" also stays
+// after the setting was turned off: SteamVR may be quitting and lose the change. peek-settle (scripts/peek-settle.sh), run when
+// an app ends, removes it once SteamVR has saved the setting as off.
 #pragma once
 #include <dirent.h>
 #include <sys/stat.h>
@@ -87,7 +89,6 @@ inline bool blending_off(const char* app) {
     }
     vr::EVRSettingsError e = vr::VRSettingsError_None;
     vr::VRSettings()->SetBool("camera", "forceSceneAlphaBlending", false, &e);
-    if (e == vr::VRSettingsError_None) unlink((blending_dir() + "/ours").c_str());
     return e == vr::VRSettingsError_None;
 }
 

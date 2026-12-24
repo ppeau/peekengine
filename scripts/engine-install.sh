@@ -97,6 +97,21 @@ Restart=on-failure
 RestartSec=3
 Nice=5
 EOF
+  # Turns the passthrough setting back off if an app ended without doing it: started when an app ends (ExecStopPost
+  # in its menu entry) and at the headset's start, and then only if one had left it on.
+  cp "$from/share/$app/peek-settle.sh" "$PEEK_DIR/bin/peek-settle" && chmod 755 "$PEEK_DIR/bin/peek-settle"
+  cat > "$PEEK_UNITS/peek-settle.service" <<EOF
+[Unit]
+Description=Turn SteamVR's passthrough setting back off (Handpeek or Zonepeek ended without doing it)
+ConditionPathExists=%h/.config/peekengine/blending/ours
+
+[Service]
+ExecStart=$PEEK_DIR/bin/peek-settle --wait
+Nice=10
+
+[Install]
+WantedBy=default.target
+EOF
   PEEK_RESTART=$restart
 
   # The tracker gets the camera pictures from SteamVR's camera service through a small library loaded into it (it does
@@ -115,6 +130,7 @@ EOF
     rm -f "$PEEK_DIR/.camtap.conf"
   fi
   systemctl --user daemon-reload >/dev/null 2>&1 || true
+  systemctl --user enable peek-settle.service >/dev/null 2>&1 || true
   echo "$ours" > "$PEEK_DIR/VERSION"
 }
 
@@ -126,7 +142,8 @@ peek_uninstall_engine() {
     if [ "$other" != "$app" ] && peek_app_here "$other"; then return 0; fi  # still used
   done
   systemctl --user stop peek-tracker.service >/dev/null 2>&1 || true
-  rm -f "$PEEK_UNITS/peek-tracker.service" "$PEEK_UNITS/steamvr.service.d/peek-camtap.conf" "$PEEK_LAYERS/peek_holes.json"
+  systemctl --user disable --now peek-settle.service >/dev/null 2>&1 || true
+  rm -f "$PEEK_UNITS/peek-settle.service" "$PEEK_UNITS/peek-tracker.service" "$PEEK_UNITS/steamvr.service.d/peek-camtap.conf" "$PEEK_LAYERS/peek_holes.json"
   if [ "$app" != handpeek ] && peek_old_handpeek; then  # Handpeek 1.x gets its own parts back
     [ -f "$PEEK_DIR/handpeek_holes.json.saved" ] && mv -f "$PEEK_DIR/handpeek_holes.json.saved" "$PEEK_LAYERS/handpeek_holes.json"
     f="$PEEK_UNITS/steamvr.service.d/handpeek-camtap.conf"
@@ -134,10 +151,10 @@ peek_uninstall_engine() {
   fi
   systemctl --user daemon-reload >/dev/null 2>&1 || true
   rm -rf "${PEEK_DIR:?}" "$run/peek-hands" "$run/peek-tracker-clients" "$run/peek-frames" "$run/peek-room" \
-    "$run/peek-tracker.log" "$run/peek-holes-beat"
-  # its settings; the rooms learned stay as long as zones kept from Zonepeek need them
+    "$run/peek-tracker.log" "$run/peek-holes-beat" "$run/handpeek-holes-beat" "$run/peek-holes-layer.log"
+  # its settings; the rooms learned, and their calibrations, stay as long as zones kept from Zonepeek need them
   rm -rf "$PEEK_CONF/blending" "$PEEK_CONF/tracker.conf" "$PEEK_CONF/tracker.user.conf" "$PEEK_CONF/calibrate" "$PEEK_CONF/calibrate.result"
-  [ -f "${HOME}/.config/zonepeek/zones.txt" ] || rm -f "$PEEK_CONF"/room*.map
+  [ -f "${HOME}/.config/zonepeek/zones.txt" ] || rm -rf "$PEEK_CONF"/room*.map "$PEEK_CONF/rooms"
   rmdir "$PEEK_CONF" 2>/dev/null || true
   PEEK_RESTART=1
 }

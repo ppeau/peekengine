@@ -4,7 +4,7 @@
 #   pack-engine.sh APP STAGE
 #   bin/peek-trackerd, lib/libpeek_camtap.so (loaded into SteamVR's camera service: hands the tracker the camera
 #   pictures), lib/tracker/ (ONNX Runtime), share/APP/tracker/{tracker.conf, models/{mediapipe,umetrack}},
-#   share/APP/{engine-install.sh, engine-version} (used by the app's install.sh), share/doc/APP/ (licences)
+#   share/APP/{engine-install.sh, engine-version, peek-settle.sh} (used by the app's install.sh), share/doc/APP/ (licences)
 # Needs patchelf.
 set -euo pipefail
 
@@ -33,6 +33,7 @@ cp "$UME"/third_party/mediapipe/*.ncnn.param "$UME"/third_party/mediapipe/*.ncnn
 cp "$ENGINE"/assets/tracker/models/umetrack/* "$TR/models/umetrack/"
 cp "$ENGINE/assets/tracker/tracker.conf" "$TR/tracker.conf"
 install -m 644 "$ENGINE/scripts/engine-install.sh" "$STAGE/share/$APP/engine-install.sh"
+install -m 755 "$ENGINE/scripts/peek-settle.sh" "$STAGE/share/$APP/peek-settle.sh"
 install -m 644 "$ENGINE/scripts/ENGINE_VERSION" "$STAGE/share/$APP/engine-version"
 cp "$TB/deps/onnxruntime/LICENSE" "$DOC/LICENSE.onnxruntime"
 cp "$TB/deps/onnxruntime/ThirdPartyNotices.txt" "$DOC/ThirdPartyNotices.onnxruntime.txt"

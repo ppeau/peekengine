@@ -76,6 +76,8 @@ public:
     }
     // The room matters right now: it is checked every 2 minutes.
     void in_use(bool b) { in_use_ = b; }
+    // The app shows nothing now: no more checks or new tries (they use the cameras). A search under way ends as usual.
+    void paused(bool b) { paused_ = b; }
     // There is something to put in place. Without it, the room isn't looked for (no cameras, nothing on the panel).
     void needed(bool b) { needed_ = b; }
     // The editor opens. fresh: learn this room from nothing (the saved fingerprint stays on disk until keep_learned).
@@ -333,8 +335,8 @@ private:
             } else if (needed_ && !learn_until_ && !checking_ && map_.points() && status().state == State::NoMap) {
                 check("there is something to put in place", true);
             }
-            if (!checking_ && status().state == State::NotFound && now > next_check_) check("again", true, true);
-            if (!checking_ && !learn_until_ && status().usable() && in_use_ && worn_ && now > next_check_) {
+            if (!checking_ && !paused_ && status().state == State::NotFound && now > next_check_) check("again", true, true);
+            if (!checking_ && !learn_until_ && status().usable() && in_use_ && !paused_ && worn_ && now > next_check_) {
                 // not if that would take the cameras from UmeFrame or Handpeek
                 next_check_ = now + 120 * kSec;
                 if (active("peek-tracker") || (!active("fht-trackerd") && !active("handpeek-tracker"))) check("every 2 minutes", false);
@@ -483,7 +485,7 @@ private:
     std::mutex cmd_one_;
     Status st_;
     std::atomic<Cmd> cmd_{Cmd::None};
-    std::atomic<bool> stop_{false}, in_use_{false}, needed_{true};
+    std::atomic<bool> stop_{false}, in_use_{false}, needed_{true}, paused_{false};
     std::string path_, dir_, client_;
     std::function<void(const std::string&)> log_;
     std::thread th_;
