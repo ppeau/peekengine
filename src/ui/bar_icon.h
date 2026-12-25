@@ -4,6 +4,9 @@
 // a question mark and never asks again (its image's onError; seen 2026-12-24 with two apps open). So the pictures are
 // written before the overlay is created, the first is given right after, and they are never changed twice within a
 // second. They go out as PNG files: a Vulkan texture is asked for again only once or twice (measured 2026-12-20).
+//
+// SteamVR's messages get their own square picture of it: they fill a square with the picture and repeat it where it is
+// too narrow, and the bar's is taller than wide (a piece of a second icon showed, 2026-12-25).
 #pragma once
 
 #include <unistd.h>
@@ -76,12 +79,13 @@ public:
     static constexpr int kW = 96, kPad = 20;  // empty rows on top: it sits as low as SteamVR's own icons
     // Before CreateDashboardOverlay. pictures: kW x kW RGBA, one per state.
     void prepare(const std::string& app, const std::vector<std::vector<uint8_t>>& pictures) {
-        files_.clear();
+        files_.clear(), squares_.clear();
         for (size_t i = 0; i < pictures.size(); ++i) {
             std::vector<uint8_t> p(static_cast<size_t>(kW) * (kW + kPad) * 4, 0);
             std::copy(pictures[i].begin(), pictures[i].end(), p.begin() + static_cast<size_t>(kW) * kPad * 4);
             const std::string f = "/run/user/" + std::to_string(getuid()) + "/" + app + "-icon-" + std::to_string(i) + ".png";
             files_.push_back(write_png(f, p.data(), kW, kW + kPad) ? f : "");
+            squares_.push_back(square(pictures[i]));
         }
     }
     void want(int state) { wanted_ = state; }
@@ -93,12 +97,34 @@ public:
               vr::VROverlay()->SetOverlayFromFile(thumb, files_[shown_].c_str()) == vr::VROverlayError_None;
         return true;
     }
+    // A SteamVR message (seen even with the dashboard closed) with the icon shown now. 0: SteamVR didn't take it.
+    vr::VRNotificationId notify(vr::VROverlayHandle_t owner, const char* text, vr::EVRNotificationError* error = nullptr) {
+        if (owner == vr::k_ulOverlayHandleInvalid || !vr::VRNotifications()) return 0;
+        vr::NotificationBitmap_t image;
+        const bool has = shown_ >= 0 && shown_ < static_cast<int>(squares_.size());
+        if (has) image.m_pImageData = squares_[shown_].data(), image.m_nWidth = image.m_nHeight = kSquare, image.m_nBytesPerPixel = 4;
+        vr::VRNotificationId id = 0;
+        const auto r = vr::VRNotifications()->CreateNotification(owner, 0, vr::EVRNotificationType_Transient, text,
+                                                                 vr::EVRNotificationStyle_Application, has ? &image : nullptr, &id);
+        if (error) *error = r;
+        return r == vr::VRNotificationError_OK ? id : 0;
+    }
+    // kW x kW RGBA in the middle of kSquare x kSquare: the same size in a message as before.
+    static constexpr int kSquare = kW + kPad;
+    static std::vector<uint8_t> square(const std::vector<uint8_t>& icon) {
+        std::vector<uint8_t> s(static_cast<size_t>(kSquare) * kSquare * 4, 0);
+        for (int y = 0; y < kW; ++y)
+            std::copy_n(icon.begin() + static_cast<size_t>(y) * kW * 4, kW * 4,
+                        s.begin() + (static_cast<size_t>(y + kPad / 2) * kSquare + kPad / 2) * 4);
+        return s;
+    }
     bool ok() const { return ok_; }
     int shown() const { return shown_; }
 
 private:
     static constexpr int64_t kApart = 1000000000LL;
     std::vector<std::string> files_;
+    std::vector<std::vector<uint8_t>> squares_;
     int wanted_ = -1, shown_ = -1;
     int64_t given_ns_ = 0;
     bool ok_ = false;
